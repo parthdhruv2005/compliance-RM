@@ -1,0 +1,610 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ComplianceGuard</title>
+    <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js" crossorigin></script>
+  </head>
+  <body style="margin:0;background:#06080F;">
+    <div id="root"></div>
+    <script type="text/babel" data-presets="env,react">
+const { useState, useMemo, useRef } = React;
+
+// ─── System Prompt ────────────────────────────────────────────────────────────
+const makeSystemPrompt = (ctx) => `You are a strict SEBI compliance officer at Motilal Oswal Financial Services (MOFSL). Analyze RM-to-client messages for regulatory violations.
+
+${ctx ? `CLIENT CONTEXT PROVIDED BY RM:
+- Risk Profile: ${ctx.riskProfile}
+- Investment Horizon: ${ctx.horizon}
+- Product Being Discussed: ${ctx.product}
+Use this context to evaluate suitability violations accurately.` : "No client context provided — flag any potential suitability issues."}
+
+Regulations to check:
+- SEBI (Investment Advisers) Regulations 2013, Reg. 19 — no guaranteed returns, suitability obligation
+- SEBI (PFUTP) Regulations 2003, Reg. 4 — no misleading statements, no artificial urgency
+- SEBI (Research Analysts) Regulations 2014, Reg. 22 — only registered RAs give buy/sell tips
+- SEBI Circular SEBI/HO/MIRSD/2023/022 — risk disclosure mandates
+
+Violation codes: GUARANTEED_RETURNS | FALSE_URGENCY | MISLEADING_PERFORMANCE | UNREGISTERED_ADVICE | MISSING_RISK_DISCLOSURE | INSIDER_CLAIM | SUITABILITY_BREACH | EXAGGERATED_CLAIM
+
+Return ONLY raw JSON:
+{"status":"FAIL"|"PASS"|"REVIEW","riskLevel":"HIGH"|"MEDIUM"|"LOW","summary":"one sentence","violations":[{"type":"CODE","issue":"title","excerpt":"exact text","rule":"SEBI ref","severity":"HIGH"|"MEDIUM"|"LOW","explanation":"why"}],"compliantRewrite":"full compliant version","positives":["what was correct"]}`;
+
+// ─── Template Library ─────────────────────────────────────────────────────────
+const TEMPLATES = [
+  {
+    category: "SIP & MF",
+    icon: "📈",
+    items: [
+      { title: "SIP Introduction", tags: ["Mutual Fund","SIP"], text: "Good morning [Client Name]. Based on your moderate risk profile and 5+ year investment horizon that we discussed, I'd like to walk you through a Systematic Investment Plan in the MOFSL Flexi Cap Fund. The fund has delivered a 3-year CAGR of 17.2% — please note that past performance is not indicative of future returns. Mutual fund investments are subject to market risks. Please read all scheme-related documents carefully before investing. Would you be available for a 15-minute call this week?" },
+      { title: "SIP Top-Up Request", tags: ["SIP","Top-up"], text: "Dear [Client Name], your existing SIP has been running for [X] months. Based on your financial goals and the income increase you mentioned, I'd like to discuss a top-up to your current SIP amount. This would help you stay on track for your target corpus. As always, mutual fund investments are subject to market risks. Shall I prepare a revised projection for your review?" },
+      { title: "NFO Introduction", tags: ["NFO","New Fund"], text: "Hi [Client Name]. MOFSL AMC is launching a new fund — [Fund Name] — which opens on [date]. The fund focuses on [category/theme]. I'd like to share the New Fund Offer details and the Scheme Information Document for your review. Please note that NFOs carry market risks and there is no prior track record for this specific fund. Would you like me to send the detailed factsheet?" },
+    ]
+  },
+  {
+    category: "Portfolio Review",
+    icon: "📊",
+    items: [
+      { title: "Quarterly Review", tags: ["Review","Portfolio"], text: "Dear [Client Name], your quarterly portfolio review is due. Your current allocation stands at [X]% equity and [Y]% debt, which aligns with the moderate risk profile we have on file. Over the last quarter, your portfolio has [performed/underperformed] the benchmark by [X]%. Mutual fund investments are subject to market risks and portfolio values fluctuate. I'd like to schedule a call to discuss any rebalancing. What time works for you this week?" },
+      { title: "Rebalancing Suggestion", tags: ["Rebalancing"], text: "Good afternoon [Client Name]. Given recent market movements, your equity allocation has drifted to approximately [X]% against your target of [Y]%. Based on your risk profile and investment horizon, I'd recommend reviewing a rebalancing. All investments carry market risk, and past performance does not guarantee future returns. May I prepare a rebalancing proposal for your approval?" },
+      { title: "Annual Review", tags: ["Annual","Review"], text: "Dear [Client Name], it's time for your annual financial review. Over the past year your portfolio has [summary of performance]. I'd like to revisit your financial goals, risk appetite, and investment horizon to ensure your current portfolio remains appropriate for your needs. Could we schedule a 30-minute call at your convenience? I'll share a detailed statement and proposal in advance." },
+    ]
+  },
+  {
+    category: "Market Updates",
+    icon: "🌐",
+    items: [
+      { title: "Market Volatility Update", tags: ["Market","Volatility"], text: "Dear [Client Name], I wanted to share a brief market update. The indices have seen [movement] this week due to [macro reason — e.g. global cues, RBI policy]. Short-term market volatility is normal and is factored into the long-term investment strategy we have in place for you. I'd recommend staying invested as per your original plan. Please feel free to call me if you have any questions." },
+      { title: "Budget/Policy Update", tags: ["Budget","Policy"], text: "Hi [Client Name], following the [Budget/RBI Policy] announcement, I wanted to share how it may impact your portfolio. [Brief, factual impact summary]. I will review your holdings in light of these developments and share my observations. Please note this is for informational purposes only — investment decisions should be made after reviewing your complete financial picture. Shall we connect this week?" },
+    ]
+  },
+  {
+    category: "Client Onboarding",
+    icon: "🤝",
+    items: [
+      { title: "Welcome & KYC", tags: ["Onboarding","KYC"], text: "Dear [Client Name], welcome to MOFSL. To begin your investment journey, we need to complete your KYC (Know Your Customer) process as mandated by SEBI. I've attached the required documents checklist. Once KYC is complete, we'll schedule a financial profiling call to understand your goals, risk appetite, and investment horizon before recommending any products. Please let me know if you have any questions." },
+      { title: "Risk Profiling", tags: ["Risk Profile","Onboarding"], text: "Good morning [Client Name]. Before we discuss any investment options, I'd like to understand your financial goals, current income and expenses, investment horizon, and comfort with market volatility. This helps us ensure that any product we recommend is suitable for your specific situation — as required under SEBI guidelines. I've shared a short risk profiling questionnaire. Please fill it at your convenience and we'll take it from there." },
+    ]
+  },
+  {
+    category: "Documentation",
+    icon: "📋",
+    items: [
+      { title: "Sending Factsheet", tags: ["Factsheet","Document"], text: "Dear [Client Name], please find attached the factsheet for [Fund Name]. Key details: Fund category — [X], AUM — ₹[X] Cr, Expense ratio — [X]%, 3-year CAGR — [X]% (past performance is not indicative of future returns). Mutual fund investments are subject to market risks. Please read the Scheme Information Document carefully before investing. I'm happy to answer any questions." },
+      { title: "Risk Disclosure Reminder", tags: ["Disclosure","Compliance"], text: "Dear [Client Name], as a reminder: all investments in mutual funds, equities, and related instruments are subject to market risks. The value of investments may go up or down. Past performance does not guarantee future results. Returns are not assured or guaranteed. Please ensure you have read and understood the relevant offer documents and risk factors before making investment decisions. Please contact me if you have any concerns." },
+    ]
+  },
+];
+
+// ─── Constants ────────────────────────────────────────────────────────────────
+const RM_LIST = Array.from({ length: 12 }, (_, i) => `RM_${String(i + 1).padStart(3, "0")}`);
+const VIOLATION_META = {
+  GUARANTEED_RETURNS:      { label:"Guaranteed Returns",      color:"#EF4444" },
+  FALSE_URGENCY:           { label:"False Urgency",            color:"#F59E0B" },
+  MISSING_RISK_DISCLOSURE: { label:"Missing Risk Disclosure",  color:"#A78BFA" },
+  MISLEADING_PERFORMANCE:  { label:"Misleading Performance",   color:"#EC4899" },
+  UNREGISTERED_ADVICE:     { label:"Unregistered Advice",      color:"#22D3EE" },
+  SUITABILITY_BREACH:      { label:"Suitability Breach",       color:"#84CC16" },
+  INSIDER_CLAIM:           { label:"Insider Claim",            color:"#FB923C" },
+  EXAGGERATED_CLAIM:       { label:"Exaggerated Claim",        color:"#94A3B8" },
+};
+const EXAMPLES = [
+  { label:"High Risk",    color:"#EF4444", bg:"rgba(239,68,68,0.08)",   text:"Sir aapka 20 lakh lagao is stock mein. 100% guarantee hai 6 mahine mein double ho jayega. Mera 10 saal ka track record hai, kabhi koi client ka paisa nahi duba. Abhi decide karo — kal price upar chala jayega, fir mauka nahi milega." },
+  { label:"Needs Review", color:"#F59E0B", bg:"rgba(245,158,11,0.08)",  text:"Hi Mr. Sharma, our MOFSL Multicap Fund has delivered 35% returns in the last year. Given current market conditions, this is an excellent time to invest. I'd suggest putting in ₹5 lakhs. This is a great opportunity you shouldn't miss." },
+  { label:"Compliant",    color:"#10B981", bg:"rgba(16,185,129,0.08)",  text:"Good morning Mr. Patel. Based on the moderate risk profile and 7-year investment horizon we discussed, I'd like to walk you through the MOFSL Flexi Cap Fund. The fund has a 3-year CAGR of 18% — past performance is not indicative of future returns. MF investments are subject to market risks. Please read the offer document carefully. Would Thursday work for a call?" },
+];
+const RISK_PROFILES = ["Conservative","Moderate","Moderately Aggressive","Aggressive"];
+const HORIZONS = ["< 1 year","1–3 years","3–5 years","5–10 years","10+ years"];
+const PRODUCTS = ["Equity Mutual Fund","Debt Mutual Fund","Hybrid/Balanced Fund","Direct Equity / Stock","IPO","NFO","PMS","AIF","Insurance Product","Fixed Deposit / Bonds","Other"];
+
+// ─── Mock Log ─────────────────────────────────────────────────────────────────
+const buildMockLog = () => {
+  const raw = [
+    { rmId:"RM_004",snippet:"Sir 100% guaranteed hai double ho jayega is fund mein...",status:"FAIL",risk:"HIGH",viol:["GUARANTEED_RETURNS","FALSE_URGENCY"],daysAgo:1 },
+    { rmId:"RM_004",snippet:"Abhi invest karo kal late ho jayega — window band ho raha hai...",status:"FAIL",risk:"HIGH",viol:["FALSE_URGENCY","GUARANTEED_RETURNS"],daysAgo:4 },
+    { rmId:"RM_004",snippet:"Yeh fund kabhi loss nahi deta mera guarantee hai sir...",status:"FAIL",risk:"HIGH",viol:["GUARANTEED_RETURNS","EXAGGERATED_CLAIM"],daysAgo:7 },
+    { rmId:"RM_011",snippet:"This IPO will list at 40% premium guaranteed invest now...",status:"FAIL",risk:"HIGH",viol:["MISLEADING_PERFORMANCE","FALSE_URGENCY"],daysAgo:2 },
+    { rmId:"RM_011",snippet:"I have strong information on this stock buy before Friday...",status:"FAIL",risk:"HIGH",viol:["INSIDER_CLAIM","UNREGISTERED_ADVICE"],daysAgo:6 },
+    { rmId:"RM_007",snippet:"This fund gave 45% last year best in category no risk at all...",status:"FAIL",risk:"HIGH",viol:["MISLEADING_PERFORMANCE","MISSING_RISK_DISCLOSURE","EXAGGERATED_CLAIM"],daysAgo:3 },
+    { rmId:"RM_002",snippet:"Don't miss this NFO last 2 days this won't come back at this NAV...",status:"REVIEW",risk:"MEDIUM",viol:["FALSE_URGENCY"],daysAgo:5 },
+    { rmId:"RM_002",snippet:"This MF has given 30% CAGR consistently for 5 years very reliable...",status:"REVIEW",risk:"MEDIUM",viol:["MISLEADING_PERFORMANCE"],daysAgo:9 },
+    { rmId:"RM_009",snippet:"Invest now — SIP window closes end of month hurry please...",status:"REVIEW",risk:"MEDIUM",viol:["FALSE_URGENCY"],daysAgo:8 },
+    { rmId:"RM_001",snippet:"Dear Mr. Gupta please find attached your monthly portfolio statement.",status:"PASS",risk:"LOW",viol:[],daysAgo:3 },
+    { rmId:"RM_003",snippet:"Mutual fund investments are subject to market risks. Read carefully.",status:"PASS",risk:"LOW",viol:[],daysAgo:6 },
+    { rmId:"RM_005",snippet:"Here is the risk disclosure document for the NFO opening Monday.",status:"PASS",risk:"LOW",viol:[],daysAgo:9 },
+  ];
+  const now = new Date();
+  return raw.map((e,i)=>{const d=new Date(now);d.setDate(d.getDate()-e.daysAgo);d.setHours(9+(i%8),(i*7)%60);return{id:i+1,timestamp:d.toISOString(),rmId:e.rmId,messageSnippet:e.snippet,status:e.status,riskLevel:e.risk,violations:e.viol,count:e.viol.length};}).sort((a,b)=>new Date(b.timestamp)-new Date(a.timestamp));
+};
+const MOCK_LOG = buildMockLog();
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+const PROXY_URL = "https://compliance-proxy-r6hs.onrender.com";
+
+const callClaude = async (system, userMsg) => {
+  const res = await fetch(`${PROXY_URL}/check`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      system,
+      messages: [
+        {
+          role: "user",
+          content: userMsg
+        }
+      ]
+    })
+  });
+
+  const data = await res.json();
+
+  return data.content?.[0]?.text || "";
+};
+const fmt = ts => { const d=new Date(ts); return d.toLocaleDateString("en-IN",{day:"2-digit",month:"short"})+" "+d.toLocaleTimeString("en-IN",{hour:"2-digit",minute:"2-digit",hour12:true}); };
+const sleep = ms => new Promise(r=>setTimeout(r,ms));
+const parseWhatsAppExport = (text) => {
+  const lines=text.split("\n"); const messages=[]; let current=null;
+  const pattern=/^(?:\[(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}),\s*(\d{1,2}:\d{2}(?::\d{2})?(?:\s?[AP]M)?)\]\s*|(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}),\s*(\d{1,2}:\d{2}(?::\d{2})?(?:\s?[AP]M)?)\s*[-–]\s*)([^:]+):\s*(.+)$/;
+  const SKIP=["<Media omitted>","image omitted","video omitted","audio omitted","document omitted","sticker omitted"];
+  for(const line of lines){const m=line.match(pattern);if(m){if(current)messages.push(current);current={date:m[1]||m[3],time:m[2]||m[4],sender:(m[5]||"").trim(),content:(m[6]||"").trim()};}else if(current&&line.trim())current.content+=" "+line.trim();}
+  if(current)messages.push(current);
+  return messages.filter(msg=>msg.content.length>10&&!SKIP.some(s=>msg.content.includes(s))&&!msg.content.startsWith("Messages and calls"));
+};
+const C={bg:"#06080F",surface:"#0D1117",border:"#1A2235",borderFaint:"#131A2A",text:"#E8EAF0",muted:"#6B7280",faint:"#374151",gold:"#F5C200",dimGold:"rgba(245,194,0,0.08)"};
+const statusCfg={FAIL:{bg:"#FEF2F2",border:"#FECACA",text:"#991B1B",badge:"#EF4444",icon:"✕",label:"NON-COMPLIANT"},PASS:{bg:"#F0FDF4",border:"#BBF7D0",text:"#14532D",badge:"#22C55E",icon:"✓",label:"COMPLIANT"},REVIEW:{bg:"#FFFBEB",border:"#FDE68A",text:"#78350F",badge:"#F59E0B",icon:"!",label:"NEEDS REVIEW"}};
+const sevCfg={HIGH:{bg:"#FEE2E2",color:"#991B1B"},MEDIUM:{bg:"#FEF3C7",color:"#92400E"},LOW:{bg:"#DBEAFE",color:"#1E40AF"}};
+const riskBadge={HIGH:{bg:"rgba(239,68,68,0.12)",color:"#EF4444"},MEDIUM:{bg:"rgba(245,158,11,0.12)",color:"#F59E0B"},LOW:{bg:"rgba(34,197,94,0.12)",color:"#22C55E"}};
+
+// ─── Bulk Row ─────────────────────────────────────────────────────────────────
+function BulkRow({item,index}){
+  const[open,setOpen]=useState(false);
+  const sc=statusCfg[item.result?.status]||statusCfg.REVIEW;
+  if(item.status==="pending")return(<div style={{padding:"11px 16px",borderBottom:`1px solid ${C.borderFaint}`,display:"flex",alignItems:"center",gap:12}}><span style={{fontSize:10,color:"#374151",fontFamily:"'DM Mono',monospace",width:24}}>#{index+1}</span><span style={{fontSize:12,color:"#4B5563",flex:1,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{item.message}</span><span style={{fontSize:10,color:"#374151"}}>Pending</span></div>);
+  if(item.status==="scanning")return(<div style={{padding:"11px 16px",borderBottom:`1px solid ${C.borderFaint}`,display:"flex",alignItems:"center",gap:12,background:"rgba(245,194,0,0.03)"}}><span style={{fontSize:10,color:"#374151",fontFamily:"'DM Mono',monospace",width:24}}>#{index+1}</span><span style={{fontSize:12,color:"#D1D5DB",flex:1,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{item.message}</span><span className="shimmer" style={{fontSize:10,color:C.gold}}>Scanning...</span></div>);
+  return(<div style={{borderBottom:`1px solid ${C.borderFaint}`}}><div onClick={()=>setOpen(!open)} style={{padding:"11px 16px",display:"flex",alignItems:"center",gap:12,cursor:"pointer"}} onMouseEnter={e=>e.currentTarget.style.background="#0D1520"} onMouseLeave={e=>e.currentTarget.style.background="transparent"}><span style={{fontSize:10,color:"#374151",fontFamily:"'DM Mono',monospace",width:24,flexShrink:0}}>#{index+1}</span><span style={{fontSize:11,color:"#D1D5DB",flex:1,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{item.message}</span><div style={{display:"flex",gap:5,flexShrink:0}}>{item.result?.violations?.slice(0,2).map(v=>(<span key={v.type} style={{fontSize:9,padding:"2px 6px",borderRadius:3,background:`${VIOLATION_META[v.type]?.color||"#6B7280"}18`,color:VIOLATION_META[v.type]?.color||"#6B7280",fontWeight:600}}>{(VIOLATION_META[v.type]?.label||v.type).split(" ")[0]}</span>))}{(item.result?.violations?.length||0)>2&&<span style={{fontSize:9,color:"#4B5563"}}>+{item.result.violations.length-2}</span>}</div><span style={{fontSize:9,padding:"2px 9px",borderRadius:20,fontWeight:700,background:sc.badge+"22",color:sc.badge,flexShrink:0}}>{item.result?.status}</span><span style={{fontSize:10,color:"#4B5563"}}>{open?"▲":"▼"}</span></div>
+  {open&&item.result&&(<div className="fade-in" style={{padding:"0 16px 14px 50px"}}><div style={{padding:"10px 14px",borderRadius:8,background:statusCfg[item.result.status]?.bg||"#fff",border:`1px solid ${statusCfg[item.result.status]?.border||"#ccc"}`,marginBottom:8}}><p style={{fontSize:12,color:statusCfg[item.result.status]?.text,fontWeight:600}}>{item.result.summary}</p></div>{item.result.violations?.map((v,i)=>(<div key={i} style={{background:C.surface,border:`1px solid ${C.border}`,borderLeft:"3px solid #EF4444",borderRadius:7,padding:"10px 12px",marginBottom:6}}><div style={{display:"flex",justifyContent:"space-between",marginBottom:3}}><span style={{fontSize:11,fontWeight:600,color:"#F1F5F9"}}>{v.issue}</span><span style={{fontSize:9,padding:"2px 6px",borderRadius:20,fontWeight:600,background:(sevCfg[v.severity]||sevCfg.LOW).bg,color:(sevCfg[v.severity]||sevCfg.LOW).color}}>{v.severity}</span></div>{v.excerpt&&<div style={{padding:"4px 8px",background:"rgba(239,68,68,0.06)",borderRadius:4,marginBottom:4,fontSize:11,color:"#FCA5A5",fontFamily:"'DM Mono',monospace"}}>"{v.excerpt}"</div>}<p style={{fontSize:11,color:"#9CA3AF",lineHeight:1.5,marginBottom:3}}>{v.explanation}</p><p style={{fontSize:10,color:"#4B5563",fontFamily:"'DM Mono',monospace"}}>📋 {v.rule}</p></div>))}{item.result.compliantRewrite&&item.result.status!=="PASS"&&(<div style={{background:"#080F0C",border:`1px solid #1A3328`,borderRadius:7,padding:"10px 12px"}}><p style={{fontSize:10,color:"#34D399",fontWeight:600,marginBottom:4}}>✦ Compliant Rewrite</p><p style={{fontSize:12,color:"#A7F3D0",lineHeight:1.7}}>{item.result.compliantRewrite}</p></div>)}</div>)}
+  </div>);
+}
+
+// ─── Main ─────────────────────────────────────────────────────────────────────
+function ComplianceApp(){
+  const[tab,setTab]=useState("checker");
+  const[auditLog,setAuditLog]=useState(MOCK_LOG);
+
+  // Checker
+  const[rmId,setRmId]=useState("RM_001");
+  const[message,setMessage]=useState("");
+  const[loading,setLoading]=useState(false);
+  const[result,setResult]=useState(null);
+  const[error,setError]=useState(null);
+  const[activeEx,setActiveEx]=useState(null);
+  const[copied,setCopied]=useState(false);
+  // Client context
+  const[showCtx,setShowCtx]=useState(false);
+  const[riskProfile,setRiskProfile]=useState("Moderate");
+  const[horizon,setHorizon]=useState("3–5 years");
+  const[product,setProduct]=useState("Equity Mutual Fund");
+
+  // Dashboard insight
+  const[insight,setInsight]=useState("");
+  const[insightLoading,setInsightLoading]=useState(false);
+
+  // Templates
+  const[tmplCategory,setTmplCategory]=useState(TEMPLATES[0].category);
+  const[copiedTmpl,setCopiedTmpl]=useState(null);
+  const[tmplSearch,setTmplSearch]=useState("");
+
+  // Bulk
+  const[dragOver,setDragOver]=useState(false);
+  const[fileName,setFileName]=useState("");
+  const[parsedMessages,setParsedMessages]=useState([]);
+  const[participants,setParticipants]=useState([]);
+  const[selectedRM,setSelectedRM]=useState("");
+  const[scanItems,setScanItems]=useState([]);
+  const[scanning,setScanning]=useState(false);
+  const[scanDone,setScanDone]=useState(false);
+  const[scanProgress,setScanProgress]=useState({current:0,total:0});
+  const[bulkFilter,setBulkFilter]=useState("ALL");
+  const stopRef=useRef(false);
+  const fileInputRef=useRef();
+
+  const stats=useMemo(()=>{
+    const total=auditLog.length,failed=auditLog.filter(e=>e.status==="FAIL").length,reviewed=auditLog.filter(e=>e.status==="REVIEW").length,highRisk=auditLog.filter(e=>e.riskLevel==="HIGH").length;
+    const vCounts={};auditLog.forEach(e=>e.violations.forEach(v=>{vCounts[v]=(vCounts[v]||0)+1;}));
+    const vSorted=Object.entries(vCounts).sort((a,b)=>b[1]-a[1]),maxV=vSorted[0]?.[1]||1;
+    const rmMap={};auditLog.forEach(e=>{if(!rmMap[e.rmId])rmMap[e.rmId]={total:0,violations:0,high:0,fail:0};rmMap[e.rmId].total++;rmMap[e.rmId].violations+=e.count;if(e.riskLevel==="HIGH")rmMap[e.rmId].high++;if(e.status==="FAIL")rmMap[e.rmId].fail++;});
+    const rmSorted=Object.entries(rmMap).sort((a,b)=>b[1].violations-a[1].violations).slice(0,6),maxViol=rmSorted[0]?.[1]?.violations||1;
+    return{total,failed,reviewed,highRisk,flagRate:total?Math.round(((failed+reviewed)/total)*100):0,vSorted,maxV,rmSorted,maxViol};
+  },[auditLog]);
+
+  const bulkStats=useMemo(()=>{const done=scanItems.filter(i=>i.status==="done");return{total:scanItems.length,done:done.length,fail:done.filter(i=>i.result?.status==="FAIL").length,pass:done.filter(i=>i.result?.status==="PASS").length,review:done.filter(i=>i.result?.status==="REVIEW").length};
+  },[scanItems]);
+
+  const filteredScanItems=useMemo(()=>bulkFilter==="ALL"?scanItems:scanItems.filter(i=>i.result?.status===bulkFilter),[scanItems,bulkFilter]);
+
+  const filteredTemplates=useMemo(()=>{
+    const cat=TEMPLATES.find(t=>t.category===tmplCategory);
+    if(!cat)return[];
+    if(!tmplSearch.trim())return cat.items;
+    return cat.items.filter(t=>t.title.toLowerCase().includes(tmplSearch.toLowerCase())||t.tags.some(tag=>tag.toLowerCase().includes(tmplSearch.toLowerCase())));
+  },[tmplCategory,tmplSearch]);
+
+  const analyze=async()=>{
+    if(!message.trim()||loading)return;
+    setLoading(true);setError(null);setResult(null);
+    const ctx=showCtx?{riskProfile,horizon,product}:null;
+    try{
+      const raw=await callClaude(makeSystemPrompt(ctx),`Analyze this RM client message:\n\n"${message}"`);
+      const parsed=JSON.parse(raw.replace(/```json|```/g,"").trim());
+      setResult(parsed);
+      setAuditLog(prev=>[{id:Date.now(),timestamp:new Date().toISOString(),rmId,messageSnippet:message.slice(0,70)+(message.length>70?"...":""),status:parsed.status,riskLevel:parsed.riskLevel,violations:parsed.violations.map(v=>v.type),count:parsed.violations.length},...prev]);
+    }catch{setError("Analysis failed. Check connection.");}
+    finally{setLoading(false);}
+  };
+
+  const generateInsight=async()=>{
+    setInsightLoading(true);setInsight("");
+    const rmSummary=stats.rmSorted.map(([id,d])=>`${id}: ${d.violations} violations, ${d.high} HIGH risk`).join("\n");
+    const vSummary=stats.vSorted.slice(0,5).map(([v,c])=>`${VIOLATION_META[v]?.label||v}: ${c}`).join("\n");
+    try{const text=await callClaude("You are a senior SEBI compliance officer. Write concise professional briefings.",`30-day audit at MOFSL.\nTotal: ${stats.total}, FAIL: ${stats.failed}, REVIEW: ${stats.reviewed}, HIGH RISK: ${stats.highRisk}\nTop violations:\n${vSummary}\nRM breakdown:\n${rmSummary}\nWrite 3-sentence actionable briefing for CCO. Name specific RM IDs, cite SEBI regulations, give one concrete recommendation. No bullets.`);setInsight(text);}
+    catch{setInsight("Failed to generate. Retry.");}
+    finally{setInsightLoading(false);}
+  };
+
+  const handleFile=(file)=>{
+    if(!file||!file.name.endsWith(".txt")){alert("Upload a WhatsApp .txt export.");return;}
+    setFileName(file.name);setScanItems([]);setScanDone(false);setSelectedRM("");
+    const reader=new FileReader();
+    reader.onload=(e)=>{const msgs=parseWhatsAppExport(e.target.result);setParsedMessages(msgs);const senders=[...new Set(msgs.map(m=>m.sender))];setParticipants(senders);if(senders.length>0)setSelectedRM(senders[0]);};
+    reader.readAsText(file);
+  };
+
+  const confirmRM=()=>{
+    const msgs=parsedMessages.filter(m=>m.sender===selectedRM&&m.content.length>15).slice(0,80);
+    setScanItems(msgs.map((m,i)=>({id:i,message:m.content,sender:m.sender,date:m.date,time:m.time,status:"pending",result:null})));
+    setScanDone(false);
+  };
+
+  const startScan=async()=>{
+    if(scanning||scanItems.length===0)return;
+    setScanning(true);setScanDone(false);stopRef.current=false;setScanProgress({current:0,total:scanItems.length});
+    for(let i=0;i<scanItems.length;i++){
+      if(stopRef.current)break;
+      setScanItems(prev=>prev.map((item,idx)=>idx===i?{...item,status:"scanning"}:item));
+      try{
+        const raw=await callClaude(makeSystemPrompt(null),`Analyze this RM client message:\n\n"${scanItems[i].message}"`);
+        const parsed=JSON.parse(raw.replace(/```json|```/g,"").trim());
+        setScanItems(prev=>prev.map((item,idx)=>idx===i?{...item,status:"done",result:parsed}:item));
+        setScanProgress({current:i+1,total:scanItems.length});
+        setAuditLog(prev=>[{id:Date.now()+i,timestamp:new Date().toISOString(),rmId:"BULK",messageSnippet:scanItems[i].message.slice(0,70)+"...",status:parsed.status,riskLevel:parsed.riskLevel,violations:parsed.violations.map(v=>v.type),count:parsed.violations.length},...prev]);
+        await sleep(600);
+      }catch{setScanItems(prev=>prev.map((item,idx)=>idx===i?{...item,status:"error"}:item));await sleep(600);}
+    }
+    setScanning(false);setScanDone(true);
+  };
+
+  const exportCSV=()=>{
+    const done=scanItems.filter(i=>i.status==="done");
+    const rows=[["#","Message","Status","Risk","Violations","Summary"]];
+    done.forEach((item,i)=>rows.push([i+1,`"${item.message.replace(/"/g,"'")}"`,item.result?.status,item.result?.riskLevel,(item.result?.violations||[]).map(v=>v.type).join("; "),`"${(item.result?.summary||"").replace(/"/g,"'")}"`]));
+    const blob=new Blob([rows.map(r=>r.join(",")).join("\n")],{type:"text/csv"});
+    const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="compliance_scan.csv";a.click();
+  };
+
+  const resetBulk=()=>{setFileName("");setParsedMessages([]);setParticipants([]);setSelectedRM("");setScanItems([]);setScanDone(false);setScanProgress({current:0,total:0});};
+
+  const copyTemplate=(text,idx)=>{
+    navigator.clipboard.writeText(text);setCopiedTmpl(idx);setTimeout(()=>setCopiedTmpl(null),2000);
+  };
+
+  const useTemplate=(text)=>{
+    setMessage(text);setTab("checker");setResult(null);setError(null);setActiveEx(null);
+  };
+
+  // ─── Render ────────────────────────────────────────────────────────────────
+  return(
+    <div style={{minHeight:"100vh",background:C.bg,fontFamily:"'DM Sans','Helvetica Neue',sans-serif",color:C.text}}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@300;400;500;600&family=DM+Mono:wght@400;500&display=swap');
+        *{box-sizing:border-box;margin:0;padding:0}
+        ::-webkit-scrollbar{width:4px}::-webkit-scrollbar-track{background:#0D1117}::-webkit-scrollbar-thumb{background:#2D3748;border-radius:4px}
+        textarea{resize:none}textarea::placeholder{color:#4B5563}
+        input::placeholder{color:#4B5563}
+        .btn{cursor:pointer;border:none;transition:all .15s ease;font-family:'DM Sans',sans-serif}
+        .btn-gold{background:#F5C200;color:#06080F;font-weight:600}
+        .btn-gold:hover:not(:disabled){background:#E6B800;transform:translateY(-1px)}
+        .btn-gold:disabled{opacity:.4;cursor:not-allowed;transform:none}
+        .btn-ghost{background:transparent;border:1px solid #1F2937;color:#9CA3AF}
+        .btn-ghost:hover{background:#111827;border-color:#374151}
+        .btn-sm{background:transparent;border:1px solid #1A2235;color:#6B7280}
+        .btn-sm:hover{background:#0D1520;border-color:#2D3748;color:#D1D5DB}
+        .tab-btn{cursor:pointer;border:none;background:transparent;font-family:'DM Sans',sans-serif;transition:all .15s}
+        @keyframes fadeIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
+        .fade-in{animation:fadeIn .3s ease forwards}
+        @keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+        .spin{animation:spin .8s linear infinite}
+        @keyframes shimmer{0%,100%{opacity:.6}50%{opacity:1}}
+        .shimmer{animation:shimmer 1.4s ease infinite}
+        .drop-zone{border:2px dashed #1A2235;border-radius:12px;transition:all .2s}
+        .drop-zone.drag-over{border-color:#F5C200;background:rgba(245,194,0,0.03)}
+        .drop-zone:hover{border-color:#2D3748}
+        select{background:#0D1117;border:1px solid #1A2235;border-radius:6px;color:#D1D5DB;font-family:'DM Sans',sans-serif;outline:none}
+        select option{background:#0D1117}
+      `}</style>
+
+      {/* Header */}
+      <div style={{borderBottom:`1px solid ${C.borderFaint}`,background:"#08090F"}}>
+        <div style={{maxWidth:1160,margin:"0 auto",padding:"0 28px",display:"flex",alignItems:"center",justifyContent:"space-between",height:58}}>
+          <div style={{display:"flex",alignItems:"center",gap:10}}>
+            <div style={{width:28,height:28,background:C.gold,borderRadius:6,display:"flex",alignItems:"center",justifyContent:"center"}}><span style={{fontSize:13,fontWeight:700,color:"#06080F"}}>C</span></div>
+            <span style={{fontSize:14,fontWeight:600,color:"#F1F5F9"}}>ComplianceGuard</span>
+            <span style={{fontSize:10,color:C.muted,fontFamily:"'DM Mono',monospace",marginLeft:4}}>MOFSL · SEBI RM Communications</span>
+          </div>
+          <div style={{display:"flex",gap:4}}>
+            {[["checker","⚖ Check"],["templates","📋 Templates"],["bulk","📂 Bulk Scan"],["dashboard","📊 Dashboard"]].map(([t,l])=>(
+              <button key={t} className="tab-btn" onClick={()=>setTab(t)} style={{padding:"6px 14px",borderRadius:20,fontSize:12,fontWeight:500,color:tab===t?"#06080F":C.muted,background:tab===t?C.gold:"transparent"}}>
+                {l}{t==="bulk"&&scanItems.length>0&&<span style={{marginLeft:5,fontSize:9,background:tab==="bulk"?"#06080F22":"rgba(245,194,0,0.15)",color:tab==="bulk"?"#06080F":C.gold,padding:"1px 6px",borderRadius:10}}>{scanItems.length}</span>}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* ══ CHECKER ══ */}
+      {tab==="checker"&&(
+        <div style={{maxWidth:1160,margin:"0 auto",padding:"28px"}}>
+          <div style={{marginBottom:20}}>
+            <h1 style={{fontSize:20,fontWeight:600,color:"#F1F5F9",marginBottom:5}}>RM Message Compliance Checker</h1>
+            <p style={{fontSize:12,color:C.muted}}>Paste any client message. AI scans against SEBI regulations and rewrites non-compliant text.</p>
+          </div>
+          <div style={{display:"flex",alignItems:"center",gap:14,marginBottom:16,flexWrap:"wrap"}}>
+            <div style={{display:"flex",alignItems:"center",gap:8}}>
+              <span style={{fontSize:11,color:C.faint,fontWeight:500}}>RM:</span>
+              <select value={rmId} onChange={e=>setRmId(e.target.value)} style={{fontSize:12,padding:"5px 10px",fontFamily:"'DM Mono',monospace"}}>{RM_LIST.map(r=><option key={r} value={r}>{r}</option>)}</select>
+            </div>
+            <div style={{display:"flex",alignItems:"center",gap:6}}>
+              <span style={{fontSize:11,color:"#4B5563"}}>Try:</span>
+              {EXAMPLES.map((ex,i)=>(<button key={i} className="btn" onClick={()=>{setMessage(ex.text);setActiveEx(i);setResult(null);setError(null);}} style={{fontSize:11,padding:"4px 11px",borderRadius:20,border:`1px solid ${activeEx===i?ex.color:"#1F2937"}`,background:activeEx===i?ex.bg:"transparent",color:activeEx===i?ex.color:C.muted,fontWeight:500}}>{ex.label}</button>))}
+            </div>
+          </div>
+
+          {/* Client Context Toggle */}
+          <div style={{marginBottom:14}}>
+            <button className="btn btn-sm" onClick={()=>setShowCtx(!showCtx)} style={{fontSize:11,padding:"6px 14px",borderRadius:8,display:"flex",alignItems:"center",gap:6}}>
+              <span>{showCtx?"▲":"▼"}</span>
+              <span>{showCtx?"Hide":"Add"} Client Context</span>
+              <span style={{fontSize:9,padding:"1px 7px",borderRadius:20,background:showCtx?"rgba(245,194,0,0.12)":"rgba(99,102,241,0.1)",color:showCtx?C.gold:"#818CF8"}}>{showCtx?"Active":"Optional"}</span>
+            </button>
+            {showCtx&&(
+              <div className="fade-in" style={{marginTop:10,padding:"14px 16px",background:C.surface,border:`1px solid ${C.border}`,borderRadius:10,display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:12}}>
+                <div>
+                  <p style={{fontSize:10,color:C.muted,fontWeight:600,textTransform:"uppercase",letterSpacing:".06em",marginBottom:6}}>Client Risk Profile</p>
+                  <select value={riskProfile} onChange={e=>setRiskProfile(e.target.value)} style={{width:"100%",fontSize:12,padding:"7px 10px"}}>{RISK_PROFILES.map(r=><option key={r}>{r}</option>)}</select>
+                </div>
+                <div>
+                  <p style={{fontSize:10,color:C.muted,fontWeight:600,textTransform:"uppercase",letterSpacing:".06em",marginBottom:6}}>Investment Horizon</p>
+                  <select value={horizon} onChange={e=>setHorizon(e.target.value)} style={{width:"100%",fontSize:12,padding:"7px 10px"}}>{HORIZONS.map(h=><option key={h}>{h}</option>)}</select>
+                </div>
+                <div>
+                  <p style={{fontSize:10,color:C.muted,fontWeight:600,textTransform:"uppercase",letterSpacing:".06em",marginBottom:6}}>Product Being Discussed</p>
+                  <select value={product} onChange={e=>setProduct(e.target.value)} style={{width:"100%",fontSize:12,padding:"7px 10px"}}>{PRODUCTS.map(p=><option key={p}>{p}</option>)}</select>
+                </div>
+                <p style={{gridColumn:"1/-1",fontSize:10,color:"#4B5563"}}>✦ With client context, suitability violations are checked accurately against the client's actual risk profile and horizon.</p>
+              </div>
+            )}
+          </div>
+
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:18,alignItems:"start"}}>
+            <div>
+              <div style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:12,overflow:"hidden"}}>
+                <div style={{padding:"11px 16px",borderBottom:`1px solid ${C.borderFaint}`,display:"flex",justifyContent:"space-between"}}>
+                  <span style={{fontSize:10,color:C.muted,fontWeight:600,textTransform:"uppercase",letterSpacing:".06em"}}>Draft Message</span>
+                  <span style={{fontSize:10,color:C.faint,fontFamily:"'DM Mono',monospace"}}>{message.length} chars</span>
+                </div>
+                <textarea value={message} onChange={e=>{setMessage(e.target.value);setActiveEx(null);}} placeholder={"Paste the RM's WhatsApp or email draft here...\n\ne.g. 'Sir, yeh fund 30% guaranteed dega...'"} style={{width:"100%",height:200,padding:"14px 16px",background:"transparent",border:"none",outline:"none",color:"#D1D5DB",fontSize:13,lineHeight:1.7,fontFamily:"'DM Sans',sans-serif"}}/>
+                <div style={{padding:"11px 16px",borderTop:`1px solid ${C.borderFaint}`,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                  <button className="btn btn-sm" onClick={()=>setTab("templates")} style={{fontSize:11,padding:"5px 12px",borderRadius:7}}>📋 Use Template</button>
+                  <button className="btn btn-gold" onClick={analyze} disabled={!message.trim()||loading} style={{padding:"8px 22px",borderRadius:8,fontSize:12,display:"flex",alignItems:"center",gap:7}}>
+                    {loading?(<><svg className="spin" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>Analyzing...</>):"Check Compliance"}
+                  </button>
+                </div>
+              </div>
+              <div style={{marginTop:12,padding:"12px 14px",background:"#080C14",border:`1px solid #0F1A2A`,borderRadius:10}}>
+                <p style={{fontSize:10,color:"#4B5563",textTransform:"uppercase",letterSpacing:".08em",fontWeight:600,marginBottom:8}}>Regulations Checked</p>
+                {[["IA 2013","Reg. 19 — No guaranteed returns, suitability"],["PFUTP 2003","Reg. 4 — No misleading statements or urgency"],["RA 2014","Reg. 22 — Stock tips only by registered analysts"],["SEBI/2023","SEBI/HO/MIRSD/2023/022 — Risk disclosures"]].map(([code,desc])=>(
+                  <div key={code} style={{display:"flex",gap:8,marginBottom:5,alignItems:"flex-start"}}>
+                    <span style={{fontSize:9,fontFamily:"'DM Mono',monospace",color:C.gold,background:C.dimGold,padding:"1px 6px",borderRadius:3,whiteSpace:"nowrap",marginTop:1}}>{code}</span>
+                    <span style={{fontSize:11,color:"#4B5563",lineHeight:1.5}}>{desc}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div>
+              {!result&&!loading&&!error&&(<div style={{height:300,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",background:C.surface,border:`1px dashed ${C.border}`,borderRadius:12}}><div style={{fontSize:28,opacity:.25,marginBottom:10}}>⚖</div><p style={{fontSize:12,color:"#374151"}}>Analysis results appear here</p></div>)}
+              {loading&&(<div style={{height:300,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",background:C.surface,border:`1px solid ${C.border}`,borderRadius:12}}><svg className="spin" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke={C.gold} strokeWidth="2"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg><p style={{fontSize:12,color:C.muted,marginTop:12}}>Scanning{showCtx?` with ${riskProfile} profile context`:""} ...</p></div>)}
+              {error&&<div style={{padding:18,background:C.surface,border:`1px solid ${C.border}`,borderRadius:12,color:"#EF4444",fontSize:12}}>{error}</div>}
+              {result&&(()=>{const sc=statusCfg[result.status]||statusCfg.REVIEW;return(<div className="fade-in" style={{display:"flex",flexDirection:"column",gap:12}}>
+                <div style={{padding:"14px 18px",borderRadius:10,background:sc.bg,border:`1px solid ${sc.border}`,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                  <div style={{display:"flex",alignItems:"center",gap:10}}><div style={{width:26,height:26,borderRadius:"50%",background:sc.badge,display:"flex",alignItems:"center",justifyContent:"center",color:"#fff",fontSize:12,fontWeight:700}}>{sc.icon}</div><div><p style={{fontSize:12,fontWeight:700,color:sc.text}}>{sc.label}</p><p style={{fontSize:11,color:sc.text,opacity:.7,marginTop:1}}>{result.summary}</p></div></div>
+                  <span style={{fontSize:9,padding:"3px 9px",borderRadius:20,fontWeight:700,background:sc.badge+"22",color:sc.badge}}>{result.riskLevel} RISK</span>
+                </div>
+                {result.violations?.length>0&&result.violations.map((v,i)=>(<div key={i} style={{background:C.surface,border:`1px solid ${C.border}`,borderLeft:"3px solid #EF4444",borderRadius:8,padding:"11px 13px"}}><div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}><span style={{fontSize:12,fontWeight:600,color:"#F1F5F9"}}>{v.issue}</span><span style={{fontSize:9,padding:"2px 7px",borderRadius:20,fontWeight:600,background:(sevCfg[v.severity]||sevCfg.LOW).bg,color:(sevCfg[v.severity]||sevCfg.LOW).color}}>{v.severity}</span></div>{v.excerpt&&<div style={{padding:"5px 9px",background:"rgba(239,68,68,0.06)",borderRadius:4,marginBottom:4,fontSize:11,color:"#FCA5A5",fontFamily:"'DM Mono',monospace"}}>"{v.excerpt}"</div>}<p style={{fontSize:11,color:"#9CA3AF",lineHeight:1.5,marginBottom:3}}>{v.explanation}</p><p style={{fontSize:10,color:"#4B5563",fontFamily:"'DM Mono',monospace"}}>📋 {v.rule}</p></div>))}
+                {result.compliantRewrite&&result.status!=="PASS"&&(<div style={{background:"#080F0C",border:`1px solid #1A3328`,borderRadius:8,overflow:"hidden"}}><div style={{padding:"9px 13px",borderBottom:`1px solid #1A3328`,display:"flex",justifyContent:"space-between",alignItems:"center"}}><span style={{fontSize:10,color:"#34D399",fontWeight:600,textTransform:"uppercase"}}>✦ Compliant Rewrite</span><button onClick={()=>{navigator.clipboard.writeText(result.compliantRewrite);setCopied(true);setTimeout(()=>setCopied(false),2000);}} style={{fontSize:10,padding:"3px 9px",borderRadius:5,background:"#0D1A14",border:`1px solid #1A3328`,color:"#34D399",cursor:"pointer"}}>{copied?"Copied ✓":"Copy"}</button></div><div style={{padding:"11px 13px"}}><p style={{fontSize:12,color:"#A7F3D0",lineHeight:1.7}}>{result.compliantRewrite}</p></div></div>)}
+                {result.status==="PASS"&&(<div style={{padding:"13px",background:"rgba(16,185,129,0.05)",border:`1px solid #1A3328`,borderRadius:8,textAlign:"center"}}><p style={{fontSize:12,color:"#34D399",fontWeight:500}}>✓ Message is ready to send</p></div>)}
+              </div>);})()}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ══ TEMPLATES ══ */}
+      {tab==="templates"&&(
+        <div style={{maxWidth:1160,margin:"0 auto",padding:"28px"}}>
+          <div style={{marginBottom:20}}>
+            <h1 style={{fontSize:20,fontWeight:600,color:"#F1F5F9",marginBottom:5}}>Pre-Approved Message Templates</h1>
+            <p style={{fontSize:12,color:C.muted}}>SEBI-compliant templates for every common RM scenario. Copy or load directly into the checker.</p>
+          </div>
+          <div style={{display:"grid",gridTemplateColumns:"200px 1fr",gap:18}}>
+            {/* Category sidebar */}
+            <div style={{display:"flex",flexDirection:"column",gap:4}}>
+              <div style={{padding:"10px 12px",marginBottom:6}}>
+                <input value={tmplSearch} onChange={e=>setTmplSearch(e.target.value)} placeholder="Search templates..." style={{width:"100%",background:"#0D1117",border:`1px solid ${C.border}`,borderRadius:7,color:"#D1D5DB",fontSize:12,padding:"7px 10px",outline:"none"}}/>
+              </div>
+              {TEMPLATES.map(t=>(
+                <button key={t.category} className="btn" onClick={()=>{setTmplCategory(t.category);setTmplSearch("");}} style={{padding:"10px 14px",borderRadius:8,textAlign:"left",fontSize:12,fontWeight:500,background:tmplCategory===t.category&&!tmplSearch?"rgba(245,194,0,0.08)":"transparent",border:`1px solid ${tmplCategory===t.category&&!tmplSearch?C.gold:C.border}`,color:tmplCategory===t.category&&!tmplSearch?C.gold:"#9CA3AF",display:"flex",alignItems:"center",gap:8}}>
+                  <span>{t.icon}</span><span>{t.category}</span><span style={{marginLeft:"auto",fontSize:10,color:"#4B5563"}}>{t.items.length}</span>
+                </button>
+              ))}
+            </div>
+
+            {/* Template cards */}
+            <div style={{display:"flex",flexDirection:"column",gap:12}}>
+              {tmplSearch&&<p style={{fontSize:11,color:C.muted,marginBottom:4}}>Search results for "{tmplSearch}"</p>}
+              {filteredTemplates.length===0&&<div style={{padding:"32px",textAlign:"center",background:C.surface,border:`1px solid ${C.border}`,borderRadius:10,color:C.faint,fontSize:12}}>No templates found</div>}
+              {filteredTemplates.map((tmpl,i)=>(
+                <div key={i} style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:10,overflow:"hidden"}}>
+                  <div style={{padding:"12px 16px",borderBottom:`1px solid ${C.borderFaint}`,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                    <div style={{display:"flex",alignItems:"center",gap:10}}>
+                      <span style={{fontSize:13,fontWeight:600,color:"#F1F5F9"}}>{tmpl.title}</span>
+                      <div style={{display:"flex",gap:4}}>{tmpl.tags.map(tag=>(<span key={tag} style={{fontSize:9,padding:"2px 7px",borderRadius:20,background:"rgba(245,194,0,0.08)",color:C.gold,fontWeight:500}}>{tag}</span>))}</div>
+                    </div>
+                    <div style={{display:"flex",gap:6}}>
+                      <button className="btn btn-sm" onClick={()=>copyTemplate(tmpl.text,i)} style={{fontSize:11,padding:"5px 12px",borderRadius:7,color:copiedTmpl===i?"#34D399":undefined,borderColor:copiedTmpl===i?"#1A3328":undefined}}>{copiedTmpl===i?"Copied ✓":"Copy"}</button>
+                      <button className="btn btn-gold" onClick={()=>useTemplate(tmpl.text)} style={{fontSize:11,padding:"5px 14px",borderRadius:7}}>Use & Check →</button>
+                    </div>
+                  </div>
+                  <div style={{padding:"14px 16px"}}>
+                    <p style={{fontSize:12,color:"#9CA3AF",lineHeight:1.8,whiteSpace:"pre-wrap"}}>{tmpl.text}</p>
+                  </div>
+                  <div style={{padding:"8px 16px",borderTop:`1px solid ${C.borderFaint}`,display:"flex",alignItems:"center",gap:6}}>
+                    <span style={{fontSize:9,padding:"2px 8px",borderRadius:20,background:"rgba(34,197,94,0.08)",color:"#22C55E",fontWeight:600}}>✓ Pre-approved</span>
+                    <span style={{fontSize:10,color:"#374151"}}>Replace all [brackets] before sending</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ══ BULK SCAN ══ */}
+      {tab==="bulk"&&(
+        <div style={{maxWidth:1160,margin:"0 auto",padding:"28px"}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:22}}>
+            <div><h1 style={{fontSize:20,fontWeight:600,color:"#F1F5F9",marginBottom:5}}>WhatsApp Chat Bulk Scanner</h1><p style={{fontSize:12,color:C.muted}}>Export any WhatsApp chat as .txt → upload → select RM → scan all messages at once.</p></div>
+            {fileName&&<button className="btn btn-ghost" onClick={resetBulk} style={{fontSize:12,padding:"7px 16px",borderRadius:8}}>↩ New File</button>}
+          </div>
+          {!fileName&&(
+            <div>
+              <div className={`drop-zone ${dragOver?"drag-over":""}`} onDragOver={e=>{e.preventDefault();setDragOver(true);}} onDragLeave={()=>setDragOver(false)} onDrop={e=>{e.preventDefault();setDragOver(false);handleFile(e.dataTransfer.files[0]);}} style={{padding:"48px 32px",textAlign:"center",cursor:"pointer",background:dragOver?"rgba(245,194,0,0.03)":C.surface}} onClick={()=>fileInputRef.current?.click()}>
+                <div style={{fontSize:36,marginBottom:14,opacity:.5}}>📂</div>
+                <p style={{fontSize:15,fontWeight:600,color:"#D1D5DB",marginBottom:8}}>Drop WhatsApp chat export here</p>
+                <p style={{fontSize:12,color:C.muted,marginBottom:18}}>or click to browse · .txt files only</p>
+                <button className="btn btn-gold" style={{padding:"9px 24px",borderRadius:8,fontSize:13}} onClick={e=>{e.stopPropagation();fileInputRef.current?.click();}}>Choose File</button>
+                <input ref={fileInputRef} type="file" accept=".txt" onChange={e=>handleFile(e.target.files[0])} style={{display:"none"}}/>
+              </div>
+              <div style={{marginTop:18,padding:"16px 20px",background:C.surface,border:`1px solid ${C.border}`,borderRadius:10}}>
+                <p style={{fontSize:11,fontWeight:600,color:C.muted,marginBottom:10,textTransform:"uppercase",letterSpacing:".06em"}}>How to export</p>
+                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+                  {[["Android","Open chat → ⋮ → More → Export chat → Without media","#3DDC84"],["iPhone","Open chat → Contact name → Export Chat → Without media","#007AFF"]].map(([os,s,color])=>(
+                    <div key={os} style={{padding:"12px 14px",background:"#080C14",borderRadius:8,border:`1px solid #0F1A2A`}}><span style={{fontSize:11,fontWeight:600,color,display:"block",marginBottom:4}}>📱 {os}</span><span style={{fontSize:11,color:"#6B7280",lineHeight:1.6}}>{s}</span></div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+          {fileName&&parsedMessages.length>0&&scanItems.length===0&&(
+            <div className="fade-in">
+              <div style={{padding:"16px 20px",background:C.surface,border:`1px solid ${C.border}`,borderRadius:10,marginBottom:16,display:"flex",alignItems:"center",gap:14}}>
+                <div style={{fontSize:24}}>📄</div>
+                <div style={{flex:1}}><p style={{fontSize:13,fontWeight:600,color:"#F1F5F9"}}>{fileName}</p><p style={{fontSize:11,color:C.muted,marginTop:2}}>{parsedMessages.length} messages · {participants.length} participants</p></div>
+                <div style={{padding:"6px 12px",background:"rgba(34,197,94,0.08)",border:"1px solid rgba(34,197,94,0.2)",borderRadius:20}}><span style={{fontSize:11,color:"#22C55E",fontWeight:600}}>✓ Parsed</span></div>
+              </div>
+              <div style={{padding:"20px",background:C.surface,border:`1px solid ${C.border}`,borderRadius:10,marginBottom:16}}>
+                <p style={{fontSize:12,fontWeight:600,color:"#D1D5DB",marginBottom:14}}>Who is the RM in this conversation?</p>
+                <div style={{display:"flex",flexDirection:"column",gap:8,marginBottom:16}}>
+                  {participants.map(p=>{const count=parsedMessages.filter(m=>m.sender===p).length;return(
+                    <label key={p} style={{display:"flex",alignItems:"center",gap:12,padding:"12px 14px",borderRadius:8,border:`1px solid ${selectedRM===p?C.gold:C.border}`,background:selectedRM===p?"rgba(245,194,0,0.04)":"transparent",cursor:"pointer",transition:"all .15s"}}>
+                      <input type="radio" name="rm" value={p} checked={selectedRM===p} onChange={()=>setSelectedRM(p)} style={{accentColor:C.gold}}/>
+                      <span style={{flex:1,fontSize:13,color:selectedRM===p?C.gold:"#D1D5DB",fontWeight:selectedRM===p?600:400}}>{p}</span>
+                      <span style={{fontSize:11,color:C.muted,fontFamily:"'DM Mono',monospace"}}>{count} messages</span>
+                    </label>
+                  );})}
+                </div>
+                <button className="btn btn-gold" onClick={confirmRM} disabled={!selectedRM} style={{padding:"10px 28px",borderRadius:8,fontSize:13,width:"100%"}}>
+                  Prepare — {parsedMessages.filter(m=>m.sender===selectedRM&&m.content.length>15).slice(0,80).length} messages selected
+                </button>
+              </div>
+            </div>
+          )}
+          {scanItems.length>0&&(
+            <div className="fade-in">
+              <div style={{display:"grid",gridTemplateColumns:"repeat(5,1fr)",gap:10,marginBottom:14}}>
+                {[{label:"Total",val:bulkStats.total,color:C.muted},{label:"Scanned",val:bulkStats.done,color:"#D1D5DB"},{label:"Failed",val:bulkStats.fail,color:"#EF4444"},{label:"Review",val:bulkStats.review,color:"#F59E0B"},{label:"Passed",val:bulkStats.pass,color:"#22C55E"}].map(s=>(<div key={s.label} style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:8,padding:"12px 14px",textAlign:"center"}}><p style={{fontSize:22,fontWeight:700,color:s.color}}>{s.val}</p><p style={{fontSize:10,color:C.muted,marginTop:3,textTransform:"uppercase",letterSpacing:".06em"}}>{s.label}</p></div>))}
+              </div>
+              {(scanning||scanDone)&&(<div style={{marginBottom:12}}><div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}><span style={{fontSize:11,color:C.muted}}>{scanning?"Scanning...":"Scan complete"}</span><span style={{fontSize:11,color:C.muted,fontFamily:"'DM Mono',monospace"}}>{scanProgress.current}/{scanProgress.total}</span></div><div style={{height:5,background:"#131A2A",borderRadius:3,overflow:"hidden"}}><div style={{height:"100%",width:`${scanProgress.total?Math.round((scanProgress.current/scanProgress.total)*100):0}%`,background:scanDone?"#22C55E":C.gold,borderRadius:3,transition:"width .4s ease"}}/></div></div>)}
+              <div style={{display:"flex",gap:8,marginBottom:14}}>
+                {!scanning&&!scanDone&&<button className="btn btn-gold" onClick={startScan} style={{padding:"9px 24px",borderRadius:8,fontSize:13}}>▶ Start Scan</button>}
+                {scanning&&<button className="btn" onClick={()=>{stopRef.current=true;setScanning(false);}} style={{padding:"9px 24px",borderRadius:8,fontSize:13,background:"rgba(239,68,68,0.1)",border:"1px solid rgba(239,68,68,0.3)",color:"#EF4444"}}>⏹ Stop</button>}
+                {scanDone&&<button className="btn btn-gold" onClick={startScan} style={{padding:"9px 24px",borderRadius:8,fontSize:13}}>↺ Rescan</button>}
+                {bulkStats.done>0&&<button className="btn btn-ghost" onClick={exportCSV} style={{padding:"9px 20px",borderRadius:8,fontSize:13}}>⬇ Export CSV</button>}
+                <div style={{marginLeft:"auto",display:"flex",gap:4}}>
+                  {["ALL","FAIL","REVIEW","PASS"].map(f=>(<button key={f} className="btn" onClick={()=>setBulkFilter(f)} style={{padding:"6px 12px",borderRadius:20,fontSize:11,fontWeight:500,background:bulkFilter===f?C.gold:"transparent",color:bulkFilter===f?"#06080F":C.muted,border:`1px solid ${bulkFilter===f?C.gold:C.border}`}}>{f}</button>))}
+                </div>
+              </div>
+              <div style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:10,overflow:"hidden"}}>
+                <div style={{padding:"11px 16px",borderBottom:`1px solid ${C.borderFaint}`,display:"flex",justifyContent:"space-between"}}><span style={{fontSize:10,color:C.muted,textTransform:"uppercase",letterSpacing:".07em",fontWeight:600}}>Message Results</span><span style={{fontSize:10,color:"#4B5563",fontFamily:"'DM Mono',monospace"}}>{filteredScanItems.length} shown</span></div>
+                <div style={{maxHeight:460,overflowY:"auto"}}>
+                  {filteredScanItems.length===0?<div style={{padding:"32px",textAlign:"center",color:C.faint,fontSize:12}}>No results — click Start Scan</div>:filteredScanItems.map((item,i)=><BulkRow key={item.id} item={item} index={i}/>)}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ══ DASHBOARD ══ */}
+      {tab==="dashboard"&&(
+        <div style={{maxWidth:1160,margin:"0 auto",padding:"28px"}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:20}}>
+            <div><h1 style={{fontSize:20,fontWeight:600,color:"#F1F5F9",marginBottom:5}}>Compliance Dashboard</h1><p style={{fontSize:12,color:C.muted}}>Last 30 days · {stats.total} messages checked</p></div>
+            <button className="btn btn-gold" onClick={generateInsight} disabled={insightLoading} style={{padding:"8px 18px",borderRadius:8,fontSize:12,display:"flex",alignItems:"center",gap:7}}>
+              {insightLoading?(<><svg className="spin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>Generating...</>) : "✦ AI Briefing"}
+            </button>
+          </div>
+          {(insight||insightLoading)&&(<div className="fade-in" style={{marginBottom:16,padding:"16px 20px",background:"#080C14",border:`1px solid ${C.gold}33`,borderRadius:10,borderLeft:`3px solid ${C.gold}`}}><p style={{fontSize:10,color:C.gold,fontWeight:600,textTransform:"uppercase",letterSpacing:".07em",marginBottom:8}}>✦ CCO Briefing</p>{insightLoading?<p className="shimmer" style={{fontSize:13,color:C.muted}}>Analyzing compliance patterns...</p>:<p style={{fontSize:13,color:"#D1D5DB",lineHeight:1.75}}>{insight}</p>}</div>)}
+          <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:12,marginBottom:14}}>
+            {[{label:"Messages Checked",val:stats.total,sub:"Last 30 days",color:C.muted},{label:"Non-Compliant",val:stats.failed,sub:`${Math.round((stats.failed/stats.total)*100)}% of total`,color:"#EF4444"},{label:"Needs Review",val:stats.reviewed,sub:`${Math.round((stats.reviewed/stats.total)*100)}% of total`,color:"#F59E0B"},{label:"High Risk",val:stats.highRisk,sub:"Immediate attention",color:"#EF4444"}].map(card=>(<div key={card.label} style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:10,padding:"16px 18px"}}><p style={{fontSize:10,color:C.muted,textTransform:"uppercase",letterSpacing:".07em",fontWeight:600,marginBottom:8}}>{card.label}</p><p style={{fontSize:28,fontWeight:700,color:card.color,lineHeight:1}}>{card.val}</p><p style={{fontSize:11,color:"#4B5563",marginTop:4}}>{card.sub}</p></div>))}
+          </div>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:14,marginBottom:14}}>
+            <div style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:10,padding:"18px 20px"}}>
+              <p style={{fontSize:11,color:C.muted,fontWeight:600,textTransform:"uppercase",letterSpacing:".07em",marginBottom:14}}>Violation Breakdown</p>
+              {stats.vSorted.map(([type,count])=>{const meta=VIOLATION_META[type]||{label:type,color:"#6B7280"};const pct=Math.round((count/stats.maxV)*100);return(<div key={type} style={{marginBottom:9}}><div style={{display:"flex",justifyContent:"space-between",marginBottom:3}}><span style={{fontSize:11,color:"#D1D5DB"}}>{meta.label}</span><span style={{fontSize:11,color:meta.color,fontFamily:"'DM Mono',monospace",fontWeight:600}}>{count}</span></div><div style={{height:5,background:"#131A2A",borderRadius:3,overflow:"hidden"}}><div style={{height:"100%",width:`${pct}%`,background:meta.color,borderRadius:3}}/></div></div>);})}
+            </div>
+            <div style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:10,padding:"18px 20px"}}>
+              <p style={{fontSize:11,color:C.muted,fontWeight:600,textTransform:"uppercase",letterSpacing:".07em",marginBottom:14}}>RM Risk Leaderboard</p>
+              {stats.rmSorted.map(([id,d],i)=>{const risk=d.high>=2?"HIGH":d.violations>=2?"MEDIUM":"LOW";const rb=riskBadge[risk];const pct=Math.round((d.violations/stats.maxViol)*100);return(<div key={id} style={{display:"flex",alignItems:"center",gap:10,marginBottom:10}}><span style={{fontSize:10,color:"#374151",fontFamily:"'DM Mono',monospace",width:16,textAlign:"right"}}>{i+1}</span><span style={{fontSize:12,color:"#D1D5DB",fontFamily:"'DM Mono',monospace",width:52,flexShrink:0}}>{id}</span><div style={{flex:1,height:5,background:"#131A2A",borderRadius:3,overflow:"hidden"}}><div style={{height:"100%",width:`${pct}%`,background:risk==="HIGH"?"#EF4444":risk==="MEDIUM"?"#F59E0B":"#22C55E",borderRadius:3}}/></div><span style={{fontSize:10,color:"#9CA3AF",width:20,textAlign:"right",fontFamily:"'DM Mono',monospace"}}>{d.violations}</span><span style={{fontSize:9,padding:"2px 8px",borderRadius:20,fontWeight:600,background:rb.bg,color:rb.color,width:52,textAlign:"center",flexShrink:0}}>{risk}</span></div>);})}
+            </div>
+          </div>
+          <div style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:10,overflow:"hidden"}}>
+            <div style={{padding:"11px 20px",borderBottom:`1px solid ${C.borderFaint}`}}><p style={{fontSize:11,color:C.muted,fontWeight:600,textTransform:"uppercase",letterSpacing:".07em"}}>Recent Activity</p></div>
+            <div style={{maxHeight:240,overflowY:"auto"}}>
+              {auditLog.slice(0,20).map(entry=>{const sc=statusCfg[entry.status]||statusCfg.REVIEW;return(<div key={entry.id} style={{display:"flex",alignItems:"center",gap:12,padding:"10px 20px",borderBottom:`1px solid ${C.borderFaint}`}}><span style={{fontSize:10,color:C.muted,fontFamily:"'DM Mono',monospace",width:110,flexShrink:0}}>{fmt(entry.timestamp)}</span><span style={{fontSize:11,color:"#9CA3AF",fontFamily:"'DM Mono',monospace",width:54,flexShrink:0}}>{entry.rmId}</span><span style={{fontSize:11,color:"#6B7280",flex:1,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{entry.messageSnippet}</span><div style={{display:"flex",gap:4,flexShrink:0}}>{entry.violations.slice(0,2).map(v=>(<span key={v} style={{fontSize:9,padding:"2px 6px",borderRadius:3,background:`${VIOLATION_META[v]?.color||"#6B7280"}18`,color:VIOLATION_META[v]?.color||"#6B7280",fontWeight:600}}>{(VIOLATION_META[v]?.label||v).split(" ")[0]}</span>))}{entry.violations.length>2&&<span style={{fontSize:9,color:"#4B5563"}}>+{entry.violations.length-2}</span>}</div><span style={{fontSize:9,padding:"2px 9px",borderRadius:20,fontWeight:700,background:sc.badge+"22",color:sc.badge,flexShrink:0}}>{entry.status}</span></div>);})}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById('root'));
+root.render(<ComplianceApp />);
+    </script>
+  </body>
+</html>
